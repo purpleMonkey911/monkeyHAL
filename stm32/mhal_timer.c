@@ -27,8 +27,16 @@
 
 #define MICROSECS_PER_SEC (1000000UL)
 
+typedef enum {
+    TIMER_MODE_NONE = 0,               // not initialized
+    TIMER_MODE_BASE,                   // basic counter (mHalTimer_Init)
+    TIMER_MODE_ENCODER,                // quadrature encoder (mHalTimer_InitEncoder2)
+    TIMER_MODE_PWM,                    // PWM output (mHalTimer_InitPwm)
+} TimerMode;
+
 typedef struct {
     TIM_HandleTypeDef hTimer;          // STM32Cube Timer handle
+    TimerMode         mode;            // how the Timer was initialized
 } Timer;
 
 static Timer timer_inst[NUM_TIMERS] = {0};
@@ -104,6 +112,33 @@ static void TimerClockEnable(TimerIndex index) {
         case TIMER_INDEX_17: __HAL_RCC_TIM17_CLK_ENABLE();  break;
 #ifdef STM32CubeG4
         case TIMER_INDEX_20: __HAL_RCC_TIM20_CLK_ENABLE();  break;
+#endif
+        default: break;
+    }
+}
+
+/**
+ * @brief Disable Timer peripheral clock.
+ *
+ * @param [in] index  index of which Timer clock to disable
+ */
+static void TimerClockDisable(TimerIndex index) {
+    switch (index) {
+        case TIMER_INDEX_1:  __HAL_RCC_TIM1_CLK_DISABLE();   break;
+        case TIMER_INDEX_2:  __HAL_RCC_TIM2_CLK_DISABLE();   break;
+        case TIMER_INDEX_3:  __HAL_RCC_TIM3_CLK_DISABLE();   break;
+        case TIMER_INDEX_4:  __HAL_RCC_TIM4_CLK_DISABLE();   break;
+#ifdef STM32CubeG4
+        case TIMER_INDEX_5:  __HAL_RCC_TIM5_CLK_DISABLE();   break;
+#endif
+        case TIMER_INDEX_6:  __HAL_RCC_TIM6_CLK_DISABLE();   break;
+        case TIMER_INDEX_7:  __HAL_RCC_TIM7_CLK_DISABLE();   break;
+        case TIMER_INDEX_8:  __HAL_RCC_TIM8_CLK_DISABLE();   break;
+        case TIMER_INDEX_15: __HAL_RCC_TIM15_CLK_DISABLE();  break;
+        case TIMER_INDEX_16: __HAL_RCC_TIM16_CLK_DISABLE();  break;
+        case TIMER_INDEX_17: __HAL_RCC_TIM17_CLK_DISABLE();  break;
+#ifdef STM32CubeG4
+        case TIMER_INDEX_20: __HAL_RCC_TIM20_CLK_DISABLE();  break;
 #endif
         default: break;
     }
@@ -194,6 +229,20 @@ static uint32_t GetTimerClockSpeed(TimerIndex index) {
 }
 
 /**
+ * @brief Compute the Timer prescaler for a given counter frequency.
+ *
+ * @param [in] index  index of Timer
+ * @param [in] freq   desired counter frequency in Hz; 0 means no prescaling
+ *
+ * @note Prescaler is allocated as 32-bit but only lower 16 bits are valid
+ *
+ * @return prescaler register value
+ */
+static uint32_t CalcPrescaler(TimerIndex index, uint32_t freq) {
+    return (freq) ? (((uint32_t)(GetTimerClockSpeed(index) / freq) - 1) & 0xFFFF) : 0;
+}
+
+/**
  * @brief Get Timer instance.
  *
  * @param [in] index  index of Timer
@@ -248,26 +297,61 @@ Timer* GetTimerFromHandle(TIM_HandleTypeDef* hTimer) {
 }
 
 mHalStatus mHalTimer_Init(TimerIndex index, uint32_t freq, uint32_t period) {
-    if (index >= NUM_TIMERS) {
+    Timer* pTimer = GetTimer(index);
+    TIM_TypeDef* base = GetTimerBase(index);
+    if (!pTimer || !base) {
         return MHAL_STATUS_ERROR_INSTANCE;
+    }
+
+    // Never re-initialize a Timer that is already in use (PWM, encoder or
+    // another counter); that would disturb whatever is running on it.
+    if (IsTimerEnabled(pTimer)) {
+        return MHAL_STATUS_BUSY;
     }
 
     if (period == 0) {
         period = TIMER_PERIOD_NONE;
     }
 
-    Timer* pTimer = &timer_inst[index];
-    pTimer->hTimer.Instance               = GetTimerBase(index);
+    pTimer->hTimer.Instance               = base;
     pTimer->hTimer.Init.Period            = period;
-    // Prescaler is allocated as 32-bit but only lower 16 bits are valid
-    pTimer->hTimer.Init.Prescaler         = (freq) ? (((uint32_t)(GetTimerClockSpeed(index)/ freq) - 1) & 0xFFFF) : 0;
+    pTimer->hTimer.Init.Prescaler         = CalcPrescaler(index, freq);
     pTimer->hTimer.Init.ClockDivision     = TIM_CLOCKDIVISION_DIV1;
     pTimer->hTimer.Init.CounterMode       = TIM_COUNTERMODE_UP;
     pTimer->hTimer.Init.RepetitionCounter = 0;
     pTimer->hTimer.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
 
     TimerClockEnable(index);
-    return _mhal_translateStatus( HAL_TIM_Base_Init(&pTimer->hTimer) );
+    mHalStatus status = _mhal_translateStatus( HAL_TIM_Base_Init(&pTimer->hTimer) );
+    if (status != MHAL_STATUS_OK) {
+        // Leave the Timer marked as not initialized
+        *pTimer = (Timer){0};
+        return status;
+    }
+    pTimer->mode = TIMER_MODE_BASE;
+    return MHAL_STATUS_OK;
+}
+
+mHalStatus mHalTimer_DeInit(TimerIndex index) {
+    Timer* timer = GetTimer(index);
+    _HAL_VALIDATE_DEV(timer, IsTimerEnabled(timer));
+
+    // Timer is shared by all of its channels. Leave it running if any
+    // channel output is still enabled.
+    if (timer->hTimer.Instance->CCER & (TIM_CCER_CCxE_MASK | TIM_CCER_CCxNE_MASK)) {
+        return MHAL_STATUS_BUSY;
+    }
+
+    mHalStatus status = _mhal_translateStatus(HAL_TIM_Base_DeInit(&timer->hTimer));
+    if (status != MHAL_STATUS_OK) {
+        return status;
+    }
+
+    TimerClockDisable(index);
+
+    // Clear the handle so the Timer reads as disabled
+    *timer = (Timer){0};
+    return MHAL_STATUS_OK;
 }
 
 mHalStatus mHalTimer_InitEncoder2(TimerIndex index, TimerChannel chanA, TimerChannel chanB, uint32_t period) {
@@ -277,6 +361,16 @@ mHalStatus mHalTimer_InitEncoder2(TimerIndex index, TimerChannel chanA, TimerCha
         return MHAL_STATUS_ERROR_INVALID_PARAM;
     }
 
+    // Encoder mode takes over the whole Timer (counter, CH1 and CH2), so it
+    // cannot share a Timer that is already in use (e.g. running PWM).
+    Timer* pTimer = GetTimer(index);
+    if (!pTimer) {
+        return MHAL_STATUS_ERROR_INSTANCE;
+    }
+    if (IsTimerEnabled(pTimer)) {
+        return MHAL_STATUS_BUSY;
+    }
+
     // For encoder mode to work, the timer prescaler must be set to 0 by
     // indirectly setting the frequency argument to 0.
     mHalStatus status = mHalTimer_Init(index, 0, period);
@@ -284,8 +378,6 @@ mHalStatus mHalTimer_InitEncoder2(TimerIndex index, TimerChannel chanA, TimerCha
         return status;
     }
 
-    // index already verified to be valid in HalTimer_Init()
-    Timer* pTimer = &timer_inst[index];
     TIM_Encoder_InitTypeDef encoder = {0};
     encoder.EncoderMode = TIM_ENCODERMODE_TI12;
     encoder.IC1Polarity = TIM_ICPOLARITY_RISING;
@@ -296,28 +388,61 @@ mHalStatus mHalTimer_InitEncoder2(TimerIndex index, TimerChannel chanA, TimerCha
     encoder.IC2Selection = TIM_ICSELECTION_DIRECTTI;
     encoder.IC2Prescaler = TIM_ICPSC_DIV1;
     encoder.IC2Filter = 5;
-    return _mhal_translateStatus(HAL_TIM_Encoder_Init(&pTimer->hTimer, &encoder));
+    status = _mhal_translateStatus(HAL_TIM_Encoder_Init(&pTimer->hTimer, &encoder));
+    if (status != MHAL_STATUS_OK) {
+        // Release the Timer so it isn't left claimed by a half-finished init
+        mHalTimer_DeInit(index);
+        return status;
+    }
+    pTimer->mode = TIMER_MODE_ENCODER;
+    return MHAL_STATUS_OK;
 }
 
-mHalStatus HalTimer_InitPwm(TimerIndex index, TimerChannel chan, uint32_t input_freq_hz, uint32_t output_freq_hz, uint32_t duty_cycle) {
+mHalStatus mHalTimer_InitPwm(TimerIndex index, TimerChannel chan, uint32_t input_freq_hz, uint32_t output_freq_hz, uint32_t duty_cycle) {
     if (index >= NUM_TIMERS || chan >= NUM_TIMER_CHANNELS) {
         return MHAL_STATUS_ERROR_INSTANCE;
     }
+    if (input_freq_hz == 0 || output_freq_hz == 0) {
+        return MHAL_STATUS_ERROR_INVALID_PARAM;
+    }
 
     Timer* pTimer = &timer_inst[index];
-    pTimer->hTimer.Instance               = GetTimerBase(index);
-    // Prescaler and Period are allocated as 32-bit but only lower 16 bits are valid
-    pTimer->hTimer.Init.Prescaler         = ((uint32_t)(GetTimerClockSpeed(index)/input_freq_hz) - 1) & 0xFFFF;
-    pTimer->hTimer.Init.Period            = (input_freq_hz/output_freq_hz - 1) & 0xFFFF;
-    pTimer->hTimer.Init.ClockDivision     = TIM_CLOCKDIVISION_DIV1;
-    pTimer->hTimer.Init.CounterMode       = TIM_COUNTERMODE_UP;
-    pTimer->hTimer.Init.RepetitionCounter = 0;
-    pTimer->hTimer.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+    TIM_TypeDef* base = GetTimerBase(index);
+    if (!base) {
+        return MHAL_STATUS_ERROR_INSTANCE;   // Timer not present on this MCU
+    }
 
-    TimerClockEnable(index);
-    mHalStatus status = _mhal_translateStatus(HAL_TIM_PWM_Init(&pTimer->hTimer));
-    if (status != MHAL_STATUS_OK) {
-        return status;
+    // Prescaler and Period are allocated as 32-bit but only lower 16 bits are valid
+    uint32_t prescaler = CalcPrescaler(index, input_freq_hz);
+    uint32_t period    = (input_freq_hz/output_freq_hz - 1) & 0xFFFF;
+
+    if (IsTimerEnabled(pTimer)) {
+        // Timer is shared by all of its channels. Only add this channel if the
+        // Timer is already running PWM at the same frequency; never re-init it,
+        // which would disturb channels that are already running.
+        if (pTimer->mode != TIMER_MODE_PWM) {
+            return MHAL_STATUS_BUSY;
+        }
+        if ((pTimer->hTimer.Init.Prescaler != prescaler) || (pTimer->hTimer.Init.Period != period)) {
+            return MHAL_STATUS_ERROR_INVALID_PARAM;
+        }
+    } else {
+        pTimer->hTimer.Instance               = base;
+        pTimer->hTimer.Init.Prescaler         = prescaler;
+        pTimer->hTimer.Init.Period            = period;
+        pTimer->hTimer.Init.ClockDivision     = TIM_CLOCKDIVISION_DIV1;
+        pTimer->hTimer.Init.CounterMode       = TIM_COUNTERMODE_UP;
+        pTimer->hTimer.Init.RepetitionCounter = 0;
+        pTimer->hTimer.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+
+        TimerClockEnable(index);
+        mHalStatus status = _mhal_translateStatus(HAL_TIM_PWM_Init(&pTimer->hTimer));
+        if (status != MHAL_STATUS_OK) {
+            // Leave the Timer marked as not initialized
+            *pTimer = (Timer){0};
+            return status;
+        }
+        pTimer->mode = TIMER_MODE_PWM;
     }
 
     // Set up PWM channel
@@ -370,6 +495,16 @@ mHalStatus mHalTimer_StartPwm(TimerIndex index, TimerChannel chan) {
     return _mhal_translateStatus(HAL_TIM_PWM_Start(&timer->hTimer, chan_code));
 }
 
+mHalStatus mHalTimer_StopPwm(TimerIndex index, TimerChannel chan) {
+    Timer* timer = GetTimer(index);
+    _HAL_VALIDATE_DEV(timer, IsTimerEnabled(timer));
+    if (chan >= NUM_TIMER_CHANNELS) {
+        return MHAL_STATUS_ERROR_INVALID_PARAM;
+    }
+
+    return _mhal_translateStatus(HAL_TIM_PWM_Stop(&timer->hTimer, GetChannelCode(chan)));
+}
+
 mHalStatus mHalTimer_SetPwmDutyCycle(TimerIndex index, TimerChannel chan, float duty_cycle) {
     Timer* timer = GetTimer(index);
     if (!timer || (duty_cycle < 0.0f) || (duty_cycle > 100.0f)) {
@@ -418,9 +553,24 @@ mHalStatus mHalTimer_GetCounter(TimerIndex index, uint32_t* counter) {
 }
 
 mHalStatus mHalTimer_SystemTimerInit(void) {
-    _HAL_RETURN_ON_ERROR( mHalTimer_Init(TIMER_INDEX_2, MICROSECS_PER_SEC, TIMER_PERIOD_NONE) );
-    _HAL_RETURN_ON_ERROR( mHalTimer_Start(TIMER_INDEX_2) );
-    return MHAL_STATUS_OK;
+    Timer* pTimer = GetTimer(TIMER_INDEX_2);
+
+    if (!IsTimerEnabled(pTimer)) {
+        _HAL_RETURN_ON_ERROR( mHalTimer_Init(TIMER_INDEX_2, MICROSECS_PER_SEC, TIMER_PERIOD_NONE) );
+    } else if ((pTimer->mode != TIMER_MODE_BASE) ||
+               (pTimer->hTimer.Init.Prescaler != CalcPrescaler(TIMER_INDEX_2, MICROSECS_PER_SEC)) ||
+               (pTimer->hTimer.Init.Period != TIMER_PERIOD_NONE)) {
+        // TIM2 is in use for something other than the system timer
+        return MHAL_STATUS_BUSY;
+    }
+
+    // Already running as the system timer: nothing to do, and don't reset
+    // the timestamp counter
+    if (pTimer->hTimer.Instance->CR1 & TIM_CR1_CEN) {
+        return MHAL_STATUS_OK;
+    }
+
+    return mHalTimer_Start(TIMER_INDEX_2);
 }
 
 uint32_t mHalTimer_GetSystemTimerTimestamp(void) {

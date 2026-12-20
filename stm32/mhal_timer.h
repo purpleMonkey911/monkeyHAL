@@ -20,6 +20,8 @@
 #include "mhal_status.h"
 #include "mhal_dma.h"
 
+#define US_TO_SEC (0.000001f)
+
 // Used to initiate timer period to full range
 #define TIMER_PERIOD_NONE  (0xFFFFFFFF)
 
@@ -60,9 +62,28 @@ typedef enum {
  * @param [in] freq    Timer frequency
  * @param [in] period  Timer period. Use 0 or TIMER_PERIOD_NONE for full range
  *
- * @return MHAL_STATUS_OK if successfully, otherwise error state
+ * @note The Timer must not already be initialized (as a counter, encoder or
+ *       PWM). De-initialize it first with mHalTimer_DeInit() to reconfigure.
+ *
+ * @return MHAL_STATUS_OK if successfully, MHAL_STATUS_BUSY if the Timer is
+ *         already in use, otherwise error state
  */
 extern mHalStatus mHalTimer_Init(TimerIndex index, uint32_t freq, uint32_t period);
+
+/**
+ * @brief De-initialize a Timer and disable its peripheral clock.
+ *
+ * @param [in] index   index of which Timer to de-initialize
+ *
+ * @note A Timer is shared by all of its channels. Stop every channel (e.g.
+ *       with mHalTimer_StopPwm()) before calling this. If any channel output
+ *       is still enabled, the Timer is left untouched and MHAL_STATUS_BUSY
+ *       is returned.
+ *
+ * @return MHAL_STATUS_OK if de-initialized, MHAL_STATUS_BUSY if a channel is
+ *         still in use, otherwise error state
+ */
+extern mHalStatus mHalTimer_DeInit(TimerIndex index);
 
 /**
  * @brief Initialize Timer for quadrature encoder.
@@ -73,8 +94,13 @@ extern mHalStatus mHalTimer_Init(TimerIndex index, uint32_t freq, uint32_t perio
  * @param [in] period  Timer period for encoder to wrap around
  *
  * @note  Must use Channel 1 and Channel 2 of selected Timer.
+ *
+ * @note  Encoder mode uses the whole Timer, so the Timer must not already be
+ *        initialized (e.g. for PWM). De-initialize it first with
+ *        mHalTimer_DeInit() if needed.
  * 
- * @return MHAL_STATUS_OK if successfully, otherwise error state
+ * @return MHAL_STATUS_OK if successfully, MHAL_STATUS_BUSY if the Timer is
+ *         already in use, otherwise error state
  */
 extern mHalStatus mHalTimer_InitEncoder2(TimerIndex index, TimerChannel chanA, TimerChannel chanB, uint32_t period);
 
@@ -104,7 +130,15 @@ extern mHalStatus mHalTimer_InitEncoder2(TimerIndex index, TimerChannel chanA, T
  *        The input and output frequencies should be selected such that
  *        period value fits within 16 bits. 
  *
- * @return MHAL_STATUS_OK if successfully, otherwise error state
+ * @note A Timer is shared by all of its channels. The first call for a Timer
+ *       initializes it; later calls for other channels on the same Timer only
+ *       configure that channel and must use the same input_freq_hz and
+ *       output_freq_hz.
+ *
+ * @return MHAL_STATUS_OK if successfully, MHAL_STATUS_ERROR_INVALID_PARAM if
+ *         the frequencies don't match a Timer already running PWM,
+ *         MHAL_STATUS_BUSY if the Timer is in use for a non-PWM mode,
+ *         otherwise error state
  */
 extern mHalStatus mHalTimer_InitPwm(TimerIndex index, TimerChannel chan, uint32_t input_freq_hz, uint32_t output_freq_hz, uint32_t duty_cycle);
 
@@ -205,9 +239,14 @@ extern mHalStatus mHalTimer_GetCounter(TimerIndex index, uint32_t* counter);
  * @note    Since this is a 32-bit microsecond timer, the timer can be used to
  *          measure a maximum time of ~71.5 minutes
  *
+ * @note    Safe to call more than once: if TIM2 is already running as the
+ *          system timer, this returns MHAL_STATUS_OK without resetting the
+ *          timestamp.
+ *
  * @warning TIM2 has been utilized for this purpose.  No other modules should use TIM2
  *
- * @return  MHAL_STATUS_OK if successfully initialized otherwise MHAL error
+ * @return  MHAL_STATUS_OK if initialized (or already running), MHAL_STATUS_BUSY
+ *          if TIM2 is in use for something else, otherwise MHAL error
  */
 extern mHalStatus mHalTimer_SystemTimerInit(void);
 
