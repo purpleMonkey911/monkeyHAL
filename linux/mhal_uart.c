@@ -63,7 +63,7 @@ typedef struct _uart_t {
 } uart_t;
 
 
-mHalStatus mHalUart_Init(Uart* pUart, UartConfig* config) {
+mHalStatus mHalUart_Init(Uart* pUart, const UartConfig* config) {
     if (!pUart || !config || !config->port || config->ring_buffer_size == 0) {
         return MHAL_STATUS_ERROR_INVALID_PARAM;
     }

@@ -342,7 +342,7 @@ mHalStatus mHalUart_SetInterruptPriority(Uart uart, mHalInterruptPriority prior)
     return MHAL_STATUS_OK;
 }
 
-mHalStatus mHalUart_Init(Uart* pUart, UartConfig* config) {
+mHalStatus mHalUart_Init(Uart* pUart, const UartConfig* config) {
     if (!pUart || !config) {
         return MHAL_STATUS_ERROR_INSTANCE;
     }

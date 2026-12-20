@@ -168,7 +168,7 @@ extern mHalStatus mHalUart_SetInterruptPriority(Uart uart, mHalInterruptPriority
  * 
  * @return MHAL_STATUS_OK if successfully initialized, otherwise mHAL error
  */
-extern mHalStatus mHalUart_Init(Uart* pUart, UartConfig* config);
+extern mHalStatus mHalUart_Init(Uart* pUart, const UartConfig* config);
 
 /**
  * @brief Queue TX data in UART TX ring buffer

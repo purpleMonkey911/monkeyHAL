@@ -110,7 +110,7 @@ typedef struct {
  * @note This function allocates memory for the Uart instance and its ring buffers.
  *       It should be called during system initialization.
  */
-extern mHalStatus mHalUart_Init(Uart* pUart, UartConfig* config);
+extern mHalStatus mHalUart_Init(Uart* pUart, const UartConfig* config);
 
 /**
  * @brief Deinitialize Uart instance. This function closes the UART port,
