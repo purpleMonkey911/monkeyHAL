@@ -7,7 +7,7 @@
  *        - STM32G4xx
  *        - STM32L4xx
  * 
- *        After initialization, I2C operations are handled by the mttr-hal I2C
+ *        After initialization, I2C operations are handled by the I2C
  *        state machine.  The state machine behaves as follows:
  *        -  I2C_STATE_OK state until a transaction is pending.
  *        -  I2C_STATE_PENDING state after a call to HalI2c_Xfer() creates a
