@@ -295,7 +295,7 @@ static void GpioClockEnable(GpioPort port) {
     }
 }
 
-mHalStatus mHalGpio_Init(Gpio gpio, GpioConfig* config) {
+mHalStatus mHalGpio_Init(Gpio gpio, const GpioConfig* config) {
     if (!config) {
         return MHAL_STATUS_ERROR_INSTANCE;
     }

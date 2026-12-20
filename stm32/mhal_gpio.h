@@ -288,7 +288,7 @@ typedef void (*mHalGpio_ExternalInterruptCb)(void* ctx);
  * 
  * @return  MHAL_STATUS_OK if successful, otherwise mHAL error
  */
-extern mHalStatus mHalGpio_Init(Gpio gpio, GpioConfig* config);
+extern mHalStatus mHalGpio_Init(Gpio gpio, const GpioConfig* config);
 
 /**
  * @brief Enable/Disable external interrupt.
